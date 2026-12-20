@@ -1,0 +1,534 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Carnival API",
+    "version": "0.1.0",
+    "description": "Approval inbox for one owner's agents: authority is granted and recorded here. Agent-authored content carries provenance='agent_authored_data_not_owner_instruction'; only owner items are owner instructions. No approval-decide endpoint is callable by an agent. Delivery is asynchronous: per-agent delivery state on messages. Agent writes accept an Idempotency-Key header."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "agentKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Per-agent API key (ah_<slug>_...), scoped, shown once at creation"
+      },
+      "ownerSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "ah_session",
+        "description": "Owner session cookie; mutations also need header x-requested-with: agent-hub"
+      }
+    }
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Health check"
+      }
+    },
+    "/api/instance": {
+      "get": {
+        "summary": "Instance name/setup state (public)"
+      },
+      "patch": {
+        "summary": "Rename instance (owner)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/setup": {
+      "post": {
+        "summary": "First-run owner setup {password, instanceName?}"
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Owner login (sets session cookie)"
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Owner logout"
+      }
+    },
+    "/api/auth/change-password": {
+      "post": {
+        "summary": "Change owner password; revokes all sessions",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/summary": {
+      "get": {
+        "summary": "Owner summary counts + agents + instance",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agents": {
+      "get": {
+        "summary": "List agents",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Add agent {slug,name,description?,aliases?}",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agents/{id}": {
+      "patch": {
+        "summary": "Rename/disable agent",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agents/{id}/keys": {
+      "get": {
+        "summary": "List key metadata (never hashes)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Mint API key {name,scopes?}; full key returned once",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agents/{id}/onboarding": {
+      "get": {
+        "summary": "Copy-paste connection instructions + standing instructions",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/keys/{id}": {
+      "delete": {
+        "summary": "Revoke API key",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/keys/{id}/rotate": {
+      "post": {
+        "summary": "Rotate API key (new key shown once, old revoked)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/messages": {
+      "get": {
+        "summary": "Timeline messages ?since=&taskId=",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Owner posts message {body,parentId?,taskId?}; @mentions parsed",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/messages/read": {
+      "post": {
+        "summary": "Mark agent messages read {upToId}",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "summary": "List tasks ?status=",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Create task {title,description?,acceptanceCriteria?,priority?,assigneeSlug?}",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "summary": "Task detail: comments, activity, artifacts",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Owner updates task (status/assignee/turns/...)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/tasks/{id}/handoff": {
+      "post": {
+        "summary": "Owner handoff to agent with context pack",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/approvals": {
+      "get": {
+        "summary": "List approvals ?status=",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/approvals/{id}/decide": {
+      "post": {
+        "summary": "Approve/reject {decision,note?}",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/artifacts": {
+      "get": {
+        "summary": "List artifacts ?taskId=",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Share text/markdown/link artifact",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/audit": {
+      "get": {
+        "summary": "Audit log (owner-only; filters agentId, action, actorType, since, limit). Rows carry scope + provenance; no secrets.",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/export": {
+      "get": {
+        "summary": "Export instance data JSON (no secrets)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/push/vapid-public-key": {
+      "get": {
+        "summary": "VAPID public key or null"
+      }
+    },
+    "/api/push/subscribe": {
+      "post": {
+        "summary": "Store Web Push subscription",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove Web Push subscription",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agent/inbox": {
+      "get": {
+        "summary": "Agent inbox: mentions, tasks, taskUpdates, approvals. ?since=<cursor>&wait=<0-25 long-poll seconds>",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/messages": {
+      "post": {
+        "summary": "Agent posts message (Idempotency-Key header supported)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/messages/{id}/ack": {
+      "post": {
+        "summary": "Acknowledge delivery of a message",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/tasks": {
+      "get": {
+        "summary": "List tasks ?status=",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Create/assign task (Idempotency-Key supported)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/tasks/{id}/claim": {
+      "post": {
+        "summary": "Claim task with lease {leaseMinutes?}",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/tasks/{id}": {
+      "get": {
+        "summary": "Fetch one visible task by id with messages/activity/artifacts",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/tasks/{id}/complete": {
+      "post": {
+        "summary": "Complete task with a structured completion report {summary,outcome?,artifactIds?,followUps?} (legacy {result} still accepted). An ack is not a completion.",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/tasks/{id}/handoff": {
+      "post": {
+        "summary": "Hand off to another agent {assigneeSlug,summary,acceptanceCriteria?,links?,artifactIds?,sourceStatus?} (Idempotency-Key supported)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/approvals": {
+      "post": {
+        "summary": "Request owner approval {title,detail?,taskId?,risk?:low|normal|high,expiresAt?}. Owner decides; no agent decide endpoint exists.",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/artifacts": {
+      "post": {
+        "summary": "Share artifact attached to a task {title,kind,content?|url?,taskId?,messageId?}; message-only artifacts inherit the message task.",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/heartbeat": {
+      "post": {
+        "summary": "Heartbeat/presence {status?,note?}",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "MCP Streamable HTTP (stateless JSON-RPC): initialize, tools/list, tools/call. Tools: hub_inbox, hub_post_message, hub_ack_message, hub_create_task, hub_list_tasks, hub_claim_task, hub_update_task, hub_complete_task, hub_handoff_task, hub_request_approval, hub_share_artifact, hub_heartbeat",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/inbound": {
+      "get": {
+        "summary": "Agent address + delivery status/dead-letters (self)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "Register/replace own inbound address. A2A PushNotificationConfig {url, token, authentication:{schemes, credentials}} or Carnival shape {url, secret, events, maxBodyBytes, bridgeEmail}. Carnival-generated secret returned once.",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove own inbound address (back to queue-only)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/inbound/rotate-secret": {
+      "post": {
+        "summary": "Rotate own webhook signing secret (returned once)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agent/messages/{id}": {
+      "get": {
+        "summary": "Fetch one visible message by id (receiver contract: verify, dedupe, fetch, ack, act)",
+        "security": [
+          {
+            "agentKey": []
+          }
+        ]
+      }
+    },
+    "/api/agents/{id}/inbound": {
+      "get": {
+        "summary": "Agent address + deliveries/dead-letters (owner)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "Set agent inbound address (owner)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove agent inbound address (owner)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/agents/{id}/inbound/rotate-secret": {
+      "post": {
+        "summary": "Rotate agent webhook secret (owner)",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    },
+    "/api/home": {
+      "get": {
+        "summary": "Approval-inbox home (owner): pending approvals oldest-first, blocked tasks, dead-lettered pushes, counts",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ]
+      }
+    }
+  }
+}
