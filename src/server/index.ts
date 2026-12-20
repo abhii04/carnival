@@ -1,7 +1,8 @@
 import { app } from './app';
 import { serveAsset } from './assets';
 import type { Env } from './hub';
-import { processDueDeliveries } from './notify';
+import { emitApprovalDecided, processDueDeliveries } from './notify';
+import { expireApprovals } from './hub';
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -14,8 +15,14 @@ export default {
     return new Response('Carnival API. Build the PWA (npm run build) to serve the UI.', { status: 200 });
   },
 
-  /** Cron trigger (every minute): retry due push deliveries with backoff. */
+  /** Cron (every minute): retry push deliveries; expire stale approvals + notify agents. */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(processDueDeliveries(env).catch(() => undefined));
+    ctx.waitUntil((async () => {
+      const expired = await expireApprovals(env.DB).catch(() => []);
+      for (const approval of expired) {
+        await emitApprovalDecided(env, approval).catch(() => undefined);
+      }
+      await processDueDeliveries(env).catch(() => undefined);
+    })());
   },
 };

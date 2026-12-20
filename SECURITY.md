@@ -82,3 +82,20 @@ Please report vulnerabilities privately via GitHub Security Advisories
 (https://github.com/abhii04/carnival/security/advisories/new) rather than
 opening a public issue with exploit details. Include the version/commit and
 reproduction steps.
+
+## Approval safety
+
+- Deciding, undoing, batch-approving and managing trust policies are
+  owner-session-only; no agent scope or MCP tool can reach them.
+- Trust policies auto-approve **low-risk only** (enforced in code and by a
+  database CHECK); normal/high risk always require an owner decision.
+  Auto-approvals are labelled with the policy id and audited
+  (`approval.auto_approved`); revoking a policy takes effect on the next
+  request.
+- Decisions are atomic and idempotent: a double-tap cannot decide twice, and
+  the opposite decision after the fact returns 409 with the recorded decision.
+  Undo is available for 10 seconds and only until the agent acknowledges the
+  decision; both decision and undo are audited and notified.
+- Batch approve is low-risk only and all-or-nothing.
+- Structured action links must be http(s) without credentials, like artifact
+  links, so an agent cannot plant a `javascript:` preview.

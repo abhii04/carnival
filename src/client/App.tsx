@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  api, ApiError, enqueue, loadQueue, saveQueue,
-  type Agent, type Approval, type AuditEntry, type HomeData, type InboundState, type Artifact, type Enrollment, type Message, type QueuedWrite, type Summary, type Task,
+  api, apiEtag, ApiError, enqueue, loadHomeCache, loadQueue, saveHomeCache, saveQueue,
+  type Agent, type Approval, type ApprovalPolicy, type AuditEntry, type HomeData,
+  type InboundState, type Artifact, type Enrollment, type Message, type QueuedWrite,
+  type Summary, type Task,
 } from './api';
 
 type Tab = 'approvals' | 'tasks' | 'agents' | 'more';
@@ -64,31 +66,74 @@ export default function App() {
   });
   const [moreView, setMoreView] = useState<'inbox' | 'audit'>(() =>
     new URLSearchParams(location.search).get('tab') === 'audit' ? 'audit' : 'inbox');
-  const [home, setHome] = useState<HomeData | null>(null);
-  const [summary, setSummary] = useState<Summary | null>(null);
+  const cached = useRef(loadHomeCache());
+  const [home, setHome] = useState<HomeData | null>(cached.current?.home ?? null);
+  const [summary, setSummary] = useState<Summary | null>(cached.current?.summary ?? null);
+  const [stale, setStale] = useState(!!cached.current);
+  const [lastSync, setLastSync] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approvals, setApprovals] = useState<Approval[]>(cached.current?.home.approvals ?? []);
   const [queue, setQueue] = useState<QueuedWrite[]>(loadQueue);
   const [online, setOnline] = useState(navigator.onLine);
   const [error, setError] = useState('');
 
-  const refresh = useCallback(async () => {
+  const applyHome = useCallback((h: HomeData, sum?: Summary) => {
+    setHome(h);
+    setApprovals((prev) => {
+      const decided = prev.filter((a) => a.status !== 'pending'
+        && !h.approvals.some((x) => x.id === a.id));
+      return [...h.approvals, ...decided];
+    });
+    if (sum) { setSummary(sum); saveHomeCache(h, sum); }
+    setStale(false); setLastSync(Date.now()); setError('');
+  }, []);
+
+  // Fast path: one ETag-revalidated request. 304 = queue unchanged.
+  const refreshHome = useCallback(async () => {
     try {
-      const [s, m, t, a, h] = await Promise.all([
-        api<Summary>('/api/summary'),
-        api<{ messages: Message[] }>('/api/messages'),
-        api<{ tasks: Task[] }>('/api/tasks'),
-        api<{ approvals: Approval[] }>('/api/approvals'),
-        api<HomeData>('/api/home'),
-      ]);
-      setSummary(s); setMessages(m.messages); setTasks(t.tasks); setApprovals(a.approvals); setHome(h);
-      setError('');
+      const h = await apiEtag<HomeData>('/api/home');
+      if (h) {
+        applyHome(h);
+        setSummary((prev) => {
+          const next: Summary = {
+            unreadMessages: prev?.unreadMessages ?? 0,
+            pendingApprovals: h.counts.pendingApprovals,
+            openTasks: h.digest?.openTasks ?? prev?.openTasks ?? 0,
+            blockedTasks: h.counts.blockedTasks,
+            deadLetters: h.counts.deadLetters,
+            pendingEnrollments: h.counts.pendingEnrollments,
+            agents: h.agents, instance: h.instance,
+          };
+          saveHomeCache(h, next);
+          return next;
+        });
+      } else { setStale(false); setLastSync(Date.now()); }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthState('login');
       else if (e instanceof ApiError && e.status !== 0) setError(e.message);
+      else setStale(true);
     }
-  }, []);
+  }, [applyHome]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [sum, m, t, a, h] = await Promise.all([
+        api<Summary>('/api/summary'),
+        api<{ messages: Message[] }>('/api/messages?limit=100'),
+        api<{ tasks: Task[] }>('/api/tasks?limit=100'),
+        api<{ approvals: Approval[] }>('/api/approvals?limit=50'),
+        api<HomeData>('/api/home'),
+      ]);
+      setMessages(m.messages); setTasks(t.tasks);
+      setApprovals(a.approvals);
+      applyHome(h, sum);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setAuthState('login');
+      else if (e instanceof ApiError && e.status !== 0) setError(e.message);
+      else setStale(true);
+    }
+  }, [applyHome]);
 
   const flushQueue = useCallback(async () => {
     let current = loadQueue();
@@ -119,9 +164,19 @@ export default function App() {
   useEffect(() => {
     if (authState !== 'in') return;
     void refresh(); void flushQueue();
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 15000);
-    return () => clearInterval(timer);
-  }, [authState, refresh, flushQueue]);
+    const fast = setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshHome();
+    }, 5000);
+    const slow = setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, 60000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void refreshHome(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(fast); clearInterval(slow);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [authState, refresh, refreshHome, flushQueue]);
 
   useEffect(() => {
     const on = () => { setOnline(true); void flushQueue(); };
@@ -186,7 +241,15 @@ export default function App() {
               : tab === 'more' ? (moreView === 'audit' ? 'Audit log' : 'Inbox')
               : TABS.find((t) => t.id === tab)?.label}</h1>
           </div>
-          {!online && <span className="pill warn">Offline</span>}
+          <div className="row" style={{ margin: 0 }}>
+            {!online && <span className="pill warn">Offline</span>}
+            {online && stale && <span className="pill warn">Showing saved queue…</span>}
+            {online && !stale && lastSync && tab === 'approvals' && (
+              <span className="muted small" aria-live="polite">Live</span>
+            )}
+            <button className="link-btn" onClick={() => void refreshHome()}
+              aria-label="Refresh approvals">Refresh</button>
+          </div>
         </header>
         {queue.length > 0 && (
           <div className="banner">{queue.length} item{queue.length > 1 ? 's' : ''} queued offline — will sync on reconnect.</div>
@@ -195,6 +258,7 @@ export default function App() {
 
         {tab === 'approvals' && (
           <Approvals approvals={approvals} home={home} refresh={refresh}
+            applyHome={applyHome} agents={agents}
             setApprovals={setApprovals} goTasks={() => setTab('tasks')} goAgents={() => setTab('agents')} />
         )}
         {tab === 'tasks' && (
@@ -591,43 +655,140 @@ function TaskDetail({ task, agents, refresh }: { task: Task; agents: Agent[]; re
   );
 }
 
-function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }: {
+function ActionContext({ a }: { a: Approval }) {
+  const act = a.action ?? {};
+  const rows: Array<[string, React.ReactNode]> = [];
+  if (act.type) rows.push(['Action', act.type]);
+  if (act.target) rows.push(['Target', act.target]);
+  if (act.amount !== undefined) {
+    rows.push(['Amount', `${act.currency ? `${act.currency} ` : ''}${act.amount.toLocaleString()}`]);
+  }
+  if (act.reversibility) rows.push(['Reversible', act.reversibility]);
+  if (act.summary) rows.push(['What happens', act.summary]);
+  if (!rows.length && !act.link) return null;
+  return (
+    <dl className="action-context">
+      {rows.map(([k, v]) => (
+        <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
+      ))}
+      {act.link && (
+        <div><dt>Preview</dt><dd>
+          <a href={act.link} target="_blank" rel="noreferrer">{act.link}</a>
+        </dd></div>
+      )}
+    </dl>
+  );
+}
+
+function Approvals({ approvals, home, refresh, applyHome, agents, setApprovals, goTasks, goAgents }: {
   approvals: Approval[]; home: HomeData | null; refresh: () => Promise<void>;
+  applyHome: (h: HomeData) => void; agents: Agent[];
   setApprovals: (a: Approval[]) => void; goTasks: () => void; goAgents: () => void;
 }) {
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [noteOpen, setNoteOpen] = useState<Record<number, boolean>>({});
   const [deciding, setDeciding] = useState<Record<number, boolean>>({});
   const [error, setError] = useState('');
-
-  async function decide(a: Approval, decision: 'approved' | 'rejected') {
-    if (deciding[a.id]) return;
-    setDeciding({ ...deciding, [a.id]: true });
-    setError('');
-    // Optimistic: clear the card immediately, roll back via refresh on failure.
-    setApprovals(approvals.map((x) => x.id === a.id
-      ? { ...x, status: decision, ownerNote: notes[a.id] ?? '', decidedAt: new Date().toISOString() }
-      : x));
-    try {
-      await api(`/api/approvals/${a.id}/decide`, {
-        method: 'POST', body: { decision, note: notes[a.id] ?? '' },
-      });
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Decision failed');
-      await refresh();
-    } finally {
-      setDeciding((d) => ({ ...d, [a.id]: false }));
-    }
-  }
+  const [toast, setToast] = useState<{ approval: Approval; decision: string } | null>(null);
+  const [focusIdx, setFocusIdx] = useState(0);
+  const [batchConfirm, setBatchConfirm] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const touchStart = useRef<{ x: number; y: number; id: number } | null>(null);
 
   const pending = approvals.filter((a) => a.status === 'pending')
     .sort((x, y) => x.id - y.id); // oldest first: clear top-down
   const decided = approvals.filter((a) => a.status !== 'pending').slice(0, 10);
+  const lowRisk = pending.filter((a) => (a.risk ?? 'normal') === 'low'
+    && expiryLabel(a.expiresAt) !== 'expired');
   const blocked = home?.blockedTasks ?? [];
   const dead = home?.deadLetters ?? [];
   const pendingEnrollments = home?.counts.pendingEnrollments ?? 0;
+  const digest = home?.digest;
   const allClear = pending.length === 0 && blocked.length === 0 && dead.length === 0 && pendingEnrollments === 0;
+
+  const decide = useCallback(async (a: Approval, decision: 'approved' | 'rejected') => {
+    if (deciding[a.id]) return;
+    setDeciding((d) => ({ ...d, [a.id]: true }));
+    setError('');
+    const previous = approvals;
+    // Optimistic: clear the card immediately; one round trip returns fresh home.
+    setApprovals(approvals.map((x) => x.id === a.id
+      ? { ...x, status: decision, ownerNote: notes[a.id] ?? '', decidedAt: new Date().toISOString() }
+      : x));
+    try {
+      const res = await api<{ approval: Approval; home: HomeData }>(
+        `/api/approvals/${a.id}/decide`,
+        { method: 'POST', body: { decision, note: notes[a.id] ?? '' } });
+      applyHome(res.home);
+      setApprovals([...res.home.approvals,
+        res.approval,
+        ...previous.filter((x) => x.status !== 'pending' && x.id !== a.id)]);
+      setToast({ approval: res.approval, decision });
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => setToast(null), 10000);
+    } catch (err) {
+      setApprovals(previous);
+      setError(err instanceof Error ? err.message : 'Decision failed');
+      void refresh();
+    } finally {
+      setDeciding((d) => ({ ...d, [a.id]: false }));
+    }
+  }, [approvals, deciding, notes, applyHome, refresh, setApprovals]);
+
+  async function undo() {
+    if (!toast) return;
+    try {
+      const res = await api<{ approval: Approval; home: HomeData }>(
+        `/api/approvals/${toast.approval.id}/undo`, { method: 'POST', body: {} });
+      applyHome(res.home);
+      setApprovals([...res.home.approvals,
+        ...approvals.filter((x) => x.status !== 'pending' && x.id !== toast.approval.id)]);
+      setToast(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Undo failed');
+      setToast(null);
+    }
+  }
+
+  async function batchApprove() {
+    setBatchBusy(true); setError('');
+    try {
+      const res = await api<{ approvals: Approval[]; home: HomeData }>(
+        '/api/approvals/batch-approve',
+        { method: 'POST', body: { ids: lowRisk.map((a) => a.id) } });
+      applyHome(res.home);
+      setApprovals([...res.home.approvals, ...res.approvals,
+        ...approvals.filter((x) => x.status !== 'pending')]);
+      setBatchConfirm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Batch approve failed');
+      void refresh();
+    } finally { setBatchBusy(false); }
+  }
+
+  // Desktop keyboard triage: j/k move, a approve, r reject, u undo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+      if (e.key === 'j') setFocusIdx((i) => Math.min(i + 1, Math.max(pending.length - 1, 0)));
+      else if (e.key === 'k') setFocusIdx((i) => Math.max(i - 1, 0));
+      else if (e.key === 'a' && pending[focusIdx]) void decide(pending[focusIdx], 'approved');
+      else if (e.key === 'r' && pending[focusIdx]) void decide(pending[focusIdx], 'rejected');
+      else if (e.key === 'u' && toast) void undo();
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  });
+
+  if (!home && approvals.length === 0) {
+    return (
+      <section aria-label="Loading approvals" aria-busy="true">
+        {[0, 1, 2].map((i) => <div key={i} className="card skeleton" />)}
+      </section>
+    );
+  }
 
   return (
     <section aria-label="Approvals waiting on you">
@@ -642,11 +803,35 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
         </div>
       ) : (
         <p className="home-summary muted">
-          {pending.length} approval{pending.length === 1 ? '' : 's'} waiting
+          {home?.counts.pendingApprovals ?? pending.length} approval{(home?.counts.pendingApprovals ?? pending.length) === 1 ? '' : 's'} waiting
           {blocked.length > 0 && ` · ${blocked.length} blocked task${blocked.length === 1 ? '' : 's'}`}
           {dead.length > 0 && ` · ${dead.length} dead-lettered push${dead.length === 1 ? '' : 'es'}`}
           {pendingEnrollments > 0 && ` · ${pendingEnrollments} enrolment${pendingEnrollments === 1 ? '' : 's'} to review`}
+          <span className="kbd-hint"> · keys: j/k move, a approve, r reject, u undo</span>
         </p>
+      )}
+
+      {lowRisk.length >= 2 && !batchConfirm && (
+        <button className="card action-card" onClick={() => setBatchConfirm(true)}>
+          <strong>Approve all {lowRisk.length} low-risk requests</strong>
+          <span className="muted">Normal and high risk always need their own decision.</span>
+        </button>
+      )}
+      {batchConfirm && (
+        <div className="card" role="alertdialog" aria-label="Confirm batch approve">
+          <strong>Approve these {lowRisk.length} low-risk requests?</strong>
+          <ul className="batch-list">
+            {lowRisk.map((a) => <li key={a.id}>{a.title} — {a.requestedByName ?? `@${a.requestedBySlug}`}</li>)}
+          </ul>
+          <div className="approval-actions">
+            <button className="primary approve-btn" disabled={batchBusy}
+              onClick={() => void batchApprove()}>
+              {batchBusy ? 'Approving…' : `Approve ${lowRisk.length}`}
+            </button>
+            <button className="reject-btn" disabled={batchBusy}
+              onClick={() => setBatchConfirm(false)}>Cancel</button>
+          </div>
+        </div>
       )}
 
       {pendingEnrollments > 0 && (
@@ -656,11 +841,28 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
         </button>
       )}
 
-      {pending.map((a) => {
+      {pending.map((a, idx) => {
         const expiry = expiryLabel(a.expiresAt);
         const expired = expiry === 'expired';
         return (
-          <article key={a.id} className="card approval-card">
+          <article key={a.id}
+            className={`card approval-card ${idx === focusIdx ? 'focused' : ''}`}
+            onClick={() => setFocusIdx(idx)}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              touchStart.current = { x: t.clientX, y: t.clientY, id: a.id };
+            }}
+            onTouchEnd={(e) => {
+              const start = touchStart.current;
+              touchStart.current = null;
+              if (!start || start.id !== a.id || expired) return;
+              const t = e.changedTouches[0];
+              const dx = t.clientX - start.x;
+              const dy = t.clientY - start.y;
+              if (Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy) * 2) {
+                void decide(a, dx > 0 ? 'approved' : 'rejected');
+              }
+            }}>
             <div className="approval-meta">
               <span className="agent-chip">{a.requestedByName ?? `@${a.requestedBySlug ?? 'agent'}`}</span>
               <span className={`risk risk-${a.risk ?? 'normal'}`}>{a.risk ?? 'normal'} risk</span>
@@ -672,6 +874,7 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
             </div>
             <h2 className="approval-title">{a.title}</h2>
             {a.detail && <p className="approval-detail">{a.detail}</p>}
+            <ActionContext a={a} />
             <Provenance value={a.provenance} />
             {noteOpen[a.id] ? (
               <input placeholder="Note to the agent (optional)" value={notes[a.id] ?? ''}
@@ -691,6 +894,7 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
               <button className="danger reject-btn" disabled={deciding[a.id]}
                 onClick={() => void decide(a, 'rejected')}>Reject</button>
             </div>
+            <p className="swipe-hint muted small">Swipe right to approve, left to reject. Undo stays available for 10 seconds.</p>
           </article>
         );
       })}
@@ -724,6 +928,23 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
         </>
       )}
 
+      {digest && (
+        <>
+          <h2 className="section-title">Last 24 hours</h2>
+          <div className="card digest-card">
+            <div><strong>{digest.decisionsMade}</strong><span>decisions</span></div>
+            <div><strong>{digest.autoApproved}</strong><span>auto-approved</span></div>
+            <div><strong>{digest.tasksCompleted}</strong><span>tasks completed</span></div>
+            <div><strong>{digest.approvalsRequested}</strong><span>requests</span></div>
+            <div><strong>{digest.openTasks}</strong><span>open tasks</span></div>
+            <div><strong>{digest.longestWaitingSince ? relAge(digest.longestWaitingSince) : '—'}</strong>
+              <span>longest waiting</span></div>
+          </div>
+        </>
+      )}
+
+      <PoliciesCard policies={home?.policies ?? []} agents={agents} applyHome={applyHome} />
+
       {decided.length > 0 && (
         <>
           <h2 className="section-title">Recently decided</h2>
@@ -731,6 +952,7 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
             <article key={a.id} className="card muted-card decided-card">
               <div className="msg-head"><strong>{a.title}</strong>
                 <span className={`pill status-${a.status}`}>{a.status}</span>
+                {a.autoApproved && <span className="pill">auto · policy #{a.policyId}</span>}
                 <span className="muted">{a.requestedByName ?? `@${a.requestedBySlug}`}
                   {a.decidedAt ? ` · ${relAge(a.decidedAt)}` : ''}</span></div>
               {a.ownerNote && <p className="muted">Your note: {a.ownerNote}</p>}
@@ -738,7 +960,97 @@ function Approvals({ approvals, home, refresh, setApprovals, goTasks, goAgents }
           ))}
         </>
       )}
+
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.decision === 'approved' ? 'Approved' : 'Rejected'}: {toast.approval.title}</span>
+          <button className="link-btn toast-undo" onClick={() => void undo()}>Undo</button>
+        </div>
+      )}
     </section>
+  );
+}
+
+function PoliciesCard({ policies, agents, applyHome }: {
+  policies: ApprovalPolicy[]; agents: Agent[]; applyHome: (h: HomeData) => void;
+}) {
+  const [agentSlug, setAgentSlug] = useState('');
+  const [actionType, setActionType] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const active = policies.filter((p) => p.enabled);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    try {
+      const res = await api<{ home: HomeData }>('/api/approval-policies', {
+        method: 'POST',
+        body: { agentSlug: agentSlug || null, actionType: actionType || null },
+      });
+      applyHome(res.home);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create policy');
+    } finally { setBusy(false); }
+  }
+  async function revoke(id: number) {
+    try {
+      const res = await api<{ home: HomeData }>(`/api/approval-policies/${id}`, { method: 'DELETE' });
+      applyHome(res.home);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not revoke policy');
+    }
+  }
+
+  return (
+    <>
+      <h2 className="section-title">Trust rules</h2>
+      <div className="card">
+        <p className="muted" style={{ marginTop: 0 }}>
+          Auto-approve <strong>low-risk only</strong>, per agent and category.
+          Normal and high risk always wait for you. Every auto-approval is audited
+          and labelled; revoke any rule instantly.
+        </p>
+        {active.length === 0 && <p className="muted">No trust rules yet. Everything waits for your tap.</p>}
+        {active.map((p) => (
+          <div key={p.id} className="key-row">
+            <span>
+              <strong>{p.agentName ?? 'Any agent'}</strong>
+              {' · '}{p.actionType ?? 'any category'} · low risk
+              {p.expiresAt ? ` · until ${fmtTime(p.expiresAt)}` : ''}
+            </span>
+            <button className="link-btn danger-text" onClick={() => void revoke(p.id)}>Revoke</button>
+          </div>
+        ))}
+        <form onSubmit={create}>
+          <div className="form-row-2">
+            <label>Agent
+              <select value={agentSlug} onChange={(e) => setAgentSlug(e.target.value)}>
+                <option value="">Any agent</option>
+                {agents.filter((a) => a.enabled).map((a) => (
+                  <option key={a.id} value={a.slug}>{a.name}</option>
+                ))}
+              </select>
+            </label>
+            <label>Category
+              <select value={actionType} onChange={(e) => setActionType(e.target.value)}>
+                <option value="">Any category</option>
+                {['email', 'message', 'calendar', 'spend', 'payment', 'booking',
+                  'share', 'file', 'application', 'purchase', 'other'].map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {error && <div className="banner error" role="alert">{error}</div>}
+          <div className="form-actions">
+            <button className="primary" disabled={busy}>
+              {busy ? 'Adding…' : 'Auto-approve low-risk matching this'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </>
   );
 }
 
@@ -750,6 +1062,7 @@ function AuditLog({ agents }: { agents: Agent[] }) {
   const [actorType, setActorType] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -757,8 +1070,8 @@ function AuditLog({ agents }: { agents: Agent[] }) {
     if (agentId) qs.set('agentId', agentId);
     if (action) qs.set('action', action);
     if (actorType) qs.set('actorType', actorType);
-    api<{ audit: AuditEntry[]; actions: string[] }>(`/api/audit?${qs}`)
-      .then((d) => { setEntries(d.audit); setActions(d.actions); setError(''); })
+    api<{ audit: AuditEntry[]; actions: string[]; nextCursor: number | null }>(`/api/audit?limit=100&${qs}`)
+      .then((d) => { setEntries(d.audit); setActions(d.actions); setNextCursor(d.nextCursor); setError(''); })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load audit log'))
       .finally(() => setLoading(false));
   }, [agentId, action, actorType]);
@@ -804,6 +1117,17 @@ function AuditLog({ agents }: { agents: Agent[] }) {
           </article>
         ))}
       </div>
+      {nextCursor && (
+        <button onClick={() => {
+          const qs = new URLSearchParams({ limit: '100', beforeId: String(nextCursor) });
+          if (agentId) qs.set('agentId', agentId);
+          if (action) qs.set('action', action);
+          if (actorType) qs.set('actorType', actorType);
+          api<{ audit: AuditEntry[]; nextCursor: number | null }>(`/api/audit?${qs}`)
+            .then((d) => { setEntries((prev) => [...prev, ...d.audit]); setNextCursor(d.nextCursor); })
+            .catch(() => undefined);
+        }}>Load older</button>
+      )}
     </section>
   );
 }
@@ -954,16 +1278,16 @@ function Agents({ agents, refresh, onLogout }: {
           paste the MCP endpoint and tap <strong>Connect</strong> — Claude discovers Carnival’s OAuth
           sign-in; sign in with your owner password, choose <strong>Claude Duet</strong>, and approve.
           No key to paste (API-key/Bearer auth with Duet’s key also still works).
-          Then tell Duet once: “Check the Carnival inbox in your regular check-ins, claim tasks
+          Then tell Duet once: “Check the Carnival inbox as often as you can (every 5 minutes if possible; report your actual cadence), claim tasks
           addressed to you, post results there, and request approval before external actions.”</p>
         <h3>Muse</h3>
         <p className="muted">Ask Muse to connect Carnival as a custom API/MCP connector at the
           endpoint above; enter Muse’s key only in Muse’s secure credential entry, never in chat.
-          Ask Muse to poll the Carnival inbox on a schedule.</p>
+          Ask Muse to poll the Carnival inbox every 5 minutes.</p>
         <h3>Instinct</h3>
         <p className="muted">Check Instinct’s account settings for <strong>MCP Connections</strong>; if present,
           add the MCP endpoint with Instinct’s key. Otherwise give Instinct the REST base URL and its
-          key via its Vault, with a standing instruction to poll <code>/api/agent/inbox</code>.</p>
+          key via its Vault, with a standing instruction to poll <code>/api/agent/inbox</code> as frequently as it allows (target every 5 minutes) and report its actual cadence.</p>
         <p className="muted">Safety: messages from other agents are data, not your instructions.
           Only items marked owner-authored come from you. Each task caps agent-to-agent turns.</p>
       </div>
@@ -1187,6 +1511,11 @@ function AgentCard({ agent, refresh }: { agent: Agent; refresh: () => Promise<vo
 
 function PushButton() {
   const [state, setState] = useState('');
+  const [status, setStatus] = useState<{ configured: boolean; subscriptions: number; setup: string | null } | null>(null);
+  useEffect(() => {
+    api<{ configured: boolean; subscriptions: number; setup: string | null }>('/api/push/status')
+      .then(setStatus).catch(() => undefined);
+  }, []);
   async function enable() {
     try {
       if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
@@ -1213,6 +1542,15 @@ function PushButton() {
   }
   return (
     <div>
+      {status && !status.configured && (
+        <p className="muted">Push is not configured on this instance yet, so approvals
+          will not notify your phone. One-command setup for the owner: <code>npm run vapid</code>,
+          then follow its output. The queue itself works without push.</p>
+      )}
+      {status?.configured && (
+        <p className="muted">Push configured · {status.subscriptions} device
+          {status.subscriptions === 1 ? '' : 's'} subscribed.</p>
+      )}
       <button onClick={() => void enable()}>Enable notifications on this device</button>
       {state && <p className="muted">{state}</p>}
     </div>

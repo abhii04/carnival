@@ -6,8 +6,10 @@ import {
 } from './hub';
 import type { AgentScope } from './util';
 import {
-  emitLatestSystemMessage, emitMessageCreated, emitTaskAssigned, scheduleDelivery,
+  emitApprovalDecided, emitLatestSystemMessage, emitMessageCreated, emitTaskAssigned,
+  scheduleDelivery,
 } from './notify';
+import { sendOwnerPush } from './push';
 
 export interface AgentIdentity { id: number; slug: string; name: string; scopes: string[]; keyId?: number; authType?: 'api_key' | 'oauth' }
 
@@ -81,14 +83,24 @@ export const MCP_TOOLS = [
   },
   {
     name: 'hub_request_approval', scope: 'approvals:write' as AgentScope,
-    description: 'Ask the owner to approve something (sending, spending, sharing). Owner decides in the mobile UI; check hub_inbox for the decision.',
+    description: 'Ask the owner to approve something (sending, spending, sharing). Include structured action {type,target,amount,currency,reversibility,link} so the owner can decide in seconds. Low-risk may auto-approve under an owner trust policy; normal/high always wait. Identical pending requests dedupe. Check hub_inbox for the decision.',
     inputSchema: {
       type: 'object', required: ['title'],
       properties: {
         title: str('What needs approval'), detail: str('Context, cost, exact action'),
         taskId: num('Related task id'),
         risk: { type: 'string', enum: ['low', 'normal', 'high'] },
-        expiresAt: str('ISO timestamp after which approval is stale'),
+        expiresAt: str('ISO timestamp after which approval is stale; omit for 7-day default, null for none'),
+        action: {
+          type: 'object',
+          description: 'Structured action: type (email|message|calendar|spend|payment|booking|share|file|application|purchase|other), target, amount, currency, reversibility (reversible|irreversible|unknown), link, summary',
+          properties: {
+            type: str('Category'), target: str('Who/where it goes to'),
+            amount: num('Amount for spend/payment/purchase'), currency: str('e.g. INR'),
+            reversibility: { type: 'string', enum: ['reversible', 'irreversible', 'unknown'] },
+            link: str('Preview link (http/https)'), summary: str('One-line what will happen'),
+          },
+        },
       },
     },
   },
@@ -190,9 +202,15 @@ async function callTool(env: Env, agent: AgentIdentity, name: string, args: any,
       push(emitLatestSystemMessage(env, task!.id));
       return task;
     }
-    case 'hub_request_approval':
-      if (!args.title) throw new HubError(400, 'invalid_params', 'title is required');
-      return requestApproval(env.DB, agent.id, agent.slug, args);
+    case 'hub_request_approval': {
+      if (!args.title) throw new HubError(400, 'invalid_params', 'title is required: say exactly what will happen');
+      const approval = await requestApproval(env.DB, agent.id, agent.slug, args);
+      if (!(approval as any).deduped) {
+        if (approval.autoApproved) push(emitApprovalDecided(env, approval));
+        else ctx?.waitUntil?.(sendOwnerPush(env));
+      }
+      return approval;
+    }
     case 'hub_share_artifact': return shareArtifact(env.DB, actor, args);
     case 'hub_ack_message': return ackMessage(env.DB, agent.id, agent.slug, Number(args.messageId));
     case 'hub_handoff_task': {

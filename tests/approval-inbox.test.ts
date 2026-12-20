@@ -74,18 +74,29 @@ describe('approval inbox home', () => {
     expect(home.json.counts.pendingApprovals).toBe(1);
   });
 
-  it('expired approval cannot be approved, but can be rejected', async () => {
+  it('past expiry is rejected helpfully; expired approval cannot be approved', async () => {
     const hub = makeHub();
     const cookie = await hub.setupOwner();
     const key = await hub.mintKey(cookie, 'duet');
-    const reqRes = await hub.req('/api/agent/approvals', {
+    const stale = await hub.req('/api/agent/approvals', {
       ...post({ title: 'Stale request', expiresAt: new Date(Date.now() - 1000).toISOString() }),
       key,
     });
+    expect(stale.status).toBe(400);
+    expect(stale.json.error.code).toBe('expires_at_past');
+    expect(stale.json.error.message).toContain('7-day default');
+
+    const reqRes = await hub.req('/api/agent/approvals', {
+      ...post({ title: 'Soon stale', expiresAt: new Date(Date.now() + 50).toISOString() }),
+      key,
+    });
     const id = reqRes.json.approval.id;
-    expect((await hub.req(`/api/approvals/${id}/decide`, {
+    await new Promise((r) => setTimeout(r, 80));
+    const approve = await hub.req(`/api/approvals/${id}/decide`, {
       ...post({ decision: 'approved' }), cookie,
-    })).status).toBe(410);
+    });
+    expect(approve.status).toBe(410);
+    expect(approve.json.error.details.approval.status).toBe('expired');
     expect((await hub.req(`/api/approvals/${id}/decide`, {
       ...post({ decision: 'rejected', note: 'Expired, re-request' }), cookie,
     })).status).toBe(200);

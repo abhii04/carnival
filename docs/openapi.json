@@ -241,7 +241,7 @@
     },
     "/api/approvals/{id}/decide": {
       "post": {
-        "summary": "Approve/reject {decision,note?}",
+        "summary": "Decide approval (owner only, idempotent). Returns approval + fresh home + pendingCount. 409 already decided (opposite), 410 expired, both with approval in error.details.",
         "security": [
           {
             "ownerSession": []
@@ -400,7 +400,7 @@
     },
     "/api/agent/approvals": {
       "post": {
-        "summary": "Request owner approval {title,detail?,taskId?,risk?:low|normal|high,expiresAt?}. Owner decides; no agent decide endpoint exists.",
+        "summary": "Request approval. Structured action {type,target,amount,currency,reversibility,link}; dedupes identical pending; omitted expiresAt = 7 days; low-risk may auto-approve under owner policy.",
         "security": [
           {
             "agentKey": []
@@ -522,12 +522,70 @@
     },
     "/api/home": {
       "get": {
-        "summary": "Approval-inbox home (owner): pending approvals oldest-first, blocked tasks, dead-lettered pushes, counts",
+        "summary": "Approval-inbox home (owner): pending oldest-first (50), blocked, dead letters, counts, 24h digest, trust policies. ETag/If-None-Match supported (304).",
         "security": [
           {
             "ownerSession": []
           }
         ]
+      }
+    },
+    "/api/approvals/{id}/undo": {
+      "post": {
+        "summary": "Undo a decision within 10s, before agent ack (owner only). Returns approval + fresh home.",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/approvals/batch-approve": {
+      "post": {
+        "summary": "Batch-approve low-risk approvals only, all-or-nothing (owner only). Returns approvals + fresh home.",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/approval-policies": {
+      "get": {
+        "summary": "List trust policies (owner only)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create low-risk auto-approve policy per agent/category (owner only)",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/api/approval-policies/{id}": {
+      "delete": {
+        "summary": "Revoke a trust policy (owner only)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/push/status": {
+      "get": {
+        "summary": "Owner Web Push configured? subscription count + setup hint (owner only)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     }
   }

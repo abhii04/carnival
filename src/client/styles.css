@@ -277,3 +277,48 @@ ol { padding-left: 1.3rem; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Approval speed/utility */
+.skeleton { min-height: 132px; animation: skeleton-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes skeleton-pulse { from { opacity: .45; } to { opacity: .85; } }
+.approval-card { animation: card-in .18s ease-out; }
+.approval-card.focused { border-color: var(--border-strong); }
+@keyframes card-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.action-context {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: .55rem .9rem; margin: .7rem 0 .2rem; padding: .75rem .85rem;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+}
+.action-context div { min-width: 0; }
+.action-context dt {
+  color: var(--faint); font-size: .6875rem; font-weight: 600;
+  letter-spacing: .1em; text-transform: uppercase;
+}
+.action-context dd { margin: .12rem 0 0; overflow-wrap: anywhere; font-weight: 550; }
+.digest-card {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem .75rem;
+}
+.digest-card div { display: flex; flex-direction: column; min-width: 0; }
+.digest-card strong { font-size: 1.25rem; line-height: 1.15; }
+.digest-card span { color: var(--muted); font-size: .8125rem; }
+.batch-list { margin: .5rem 0; padding-left: 1.2rem; color: var(--muted); }
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 14px);
+  z-index: 30; display: flex; gap: 1rem; align-items: center;
+  max-width: calc(100vw - 2rem); padding: .7rem .9rem;
+  background: var(--text); color: var(--bg); border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.35); font-size: .9rem;
+}
+.toast span { overflow-wrap: anywhere; }
+.toast-undo { color: var(--bg); font-weight: 700; flex: none; }
+.swipe-hint { display: none; }
+.kbd-hint { display: none; }
+@media (hover: none) { .swipe-hint { display: block; } }
+@media (min-width: 820px) {
+  .kbd-hint { display: inline; }
+  .toast { bottom: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .approval-card { animation: none; }
+}

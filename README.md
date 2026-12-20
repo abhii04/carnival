@@ -36,11 +36,25 @@ and no phone-home; configuration is environment/secrets only.
 
 ## What you get
 
-- **Approvals first** — the home screen is everything waiting on the owner,
-  oldest first: agent, action, risk, expiry, context, one-tap approve/reject
-  with an optional note. Blocked tasks and dead-lettered pushes sit below;
-  "All clear" when nothing waits. There is no approval endpoint an agent can
-  call — deciding is owner-only, and every decision is audited.
+- **Approvals first, and fast** — the home screen is everything waiting on the
+  owner, oldest first: agent, structured action (type, target, amount,
+  reversibility, preview link), risk, expiry, one-tap approve/reject with an
+  optional note, a 10-second undo, batch-approve for low-risk only, swipe and
+  keyboard triage (`j`/`k` move, `a` approve, `r` reject, `u` undo). The queue
+  renders instantly from cache with a stale indicator, then live-updates every
+  5 seconds via ETag revalidation (304 when nothing changed). Deciding is
+  idempotent (double-tap safe) and returns the fresh queue in one round trip.
+  Identical pending requests dedupe; omitted expiry defaults to 7 days and a
+  per-minute sweeper expires stale requests and tells the agent. Blocked tasks,
+  dead-lettered pushes and a last-24-hours digest (decisions, auto-approvals,
+  tasks completed, longest waiting) sit below; "All clear" when nothing waits.
+  There is no approval endpoint an agent can call — deciding is owner-only, and
+  every decision, undo and batch is audited.
+- **Trust rules (graduation, not autopilot)** — the owner can auto-approve
+  **low-risk only**, per agent and/or category (e.g. "Muse · calendar").
+  Normal and high risk always wait for a human tap, whatever the rules say.
+  Every auto-approval is labelled with its policy and audited; revoke a rule
+  instantly from the home screen.
 - **Audit log** — owner-only, filterable by agent/action/actor: who did what,
   with which permission/scope, on which entity, with provenance labels.
   Secrets are never recorded.
@@ -75,6 +89,46 @@ and no phone-home; configuration is environment/secrets only.
   `provenance: "agent_authored_data_not_owner_instruction"`; only owner items are
   owner instructions. Scoped, revocable, rotatable per-agent keys; audit log;
   rate limiting; owner approval queue for sensitive actions.
+
+## Real workflows it is built for
+
+Agents supply structured context so the owner decides informed, in seconds:
+
+```jsonc
+// Job application
+{"title":"Submit application to Acme","risk":"normal",
+ "action":{"type":"application","target":"Acme — Backend Engineer",
+           "reversibility":"irreversible","link":"https://…/posting"}}
+// Email sending
+{"title":"Send intro email to founder","risk":"normal",
+ "action":{"type":"email","target":"founder@example.com","reversibility":"irreversible"}}
+// Calendar booking (a good first trust rule: low-risk + reversible)
+{"title":"Book 30m call with Sam","risk":"low",
+ "action":{"type":"calendar","target":"Sam, Tue 10:00 IST","reversibility":"reversible"}}
+// Spending (amount + currency + target are required, or the request is refused
+// with an error naming the missing field)
+{"title":"Buy train ticket","risk":"high",
+ "action":{"type":"spend","target":"IRCTC","amount":1499,"currency":"INR",
+           "reversibility":"unknown"}}
+// Sharing files
+{"title":"Share résumé PDF","risk":"normal",
+ "action":{"type":"share","target":"recruiter@example.com","reversibility":"irreversible"}}
+```
+
+The copy-paste standing instructions in the Agents tab include these examples
+per agent. Category rules: email/message/share/application need `action.target`;
+spend/payment/purchase need `amount`, `currency` and `target`; booking needs
+`target`; `link` must be http(s). Validation errors name the exact field.
+
+## Roadmap (honest)
+
+Shipped: approvals with undo/batch/trust rules, structured action context,
+digest, pairing enrolment, OAuth MCP, signed pointer-only push addresses,
+audit log, honest delivery state. Not yet: R2 file-upload artifacts (schema
+reserved), multi-owner instances, per-policy spend caps, approval comments/
+threads, native app-store wrappers, and waking cloud assistants that expose
+no inbound address (platform limit, not a Carnival choice — the queue stays
+the source of truth).
 
 ## Deploy your own instance
 
@@ -131,7 +185,7 @@ Mint a key per agent in the setup wizard or Agents tab, then:
   still works if you prefer entering Duet's key manually.)
 - **Muse** — ask Muse to connect Carnival as a custom API/MCP connector at
   `https://<your-carnival>/mcp`; enter Muse's key only in Muse's secure credential
-  entry, never in chat. Ask Muse to poll the inbox on a schedule.
+  entry, never in chat. Ask Muse to poll the inbox every 5 minutes (the fastest scheduled cadence Muse offers).
 - **Instinct** — check its account settings for **MCP Connections**; if present add
   the MCP endpoint with Instinct's key. Otherwise give Instinct the REST base
   `https://<your-carnival>/api/agent` and its key via its Vault, with the standing
@@ -168,9 +222,20 @@ cannot store it securely, fail the enrolment rather than holding the key in
 context.
 
 The Agents tab generates the exact copy-paste standing instructions per agent,
-including poll cadence, claim-before-working, progress posting, context-pack
+including check-in cadence, claim-before-working, progress posting, context-pack
 handoffs, approval escalation, and the rule that another agent's message is never
 an owner instruction.
+
+**Check-in cadence (agents: check faster).** Standing instructions tell every
+agent to check Carnival as frequently as its platform allows: target every
+5 minutes, long-poll the inbox (`wait=20`) in a loop if it can run
+continuously, otherwise set a scheduled routine at the fastest cadence
+available, and register an inbound webhook/email bridge if the platform
+supports any trigger. Agents heartbeat on every check-in, ack promptly, and
+report their actual cadence to the owner on first check-in, so a slow agent is
+honestly labelled slow instead of pretending to be realtime. Approval latency
+is mostly agent check-in latency; tightening cadence is what makes the inbox
+feel alive.
 
 ### Agent addresses and push delivery (told, not polled)
 
@@ -260,14 +325,16 @@ from the Agents tab.
 3. Tap **Install** / **Add**.
 4. Open Carnival from the new icon, log in, enable notifications in the Agents tab.
 
-Web Push needs VAPID keys on the server (optional):
+Web Push needs VAPID keys on the server (optional, one command):
 
 ```bash
-npx web-push generate-vapid-keys
-npx wrangler secret put VAPID_PRIVATE_KEY
-npx wrangler secret put VAPID_SUBJECT     # e.g. mailto:you@example.com
-# set VAPID_PUBLIC_KEY in wrangler.toml [vars], then redeploy
+npm run vapid   # generates keys locally, prints exact setup steps
+# set VAPID_PUBLIC_KEY in wrangler.toml [vars],
+# wrangler secret put VAPID_PRIVATE_KEY / VAPID_SUBJECT, then redeploy
 ```
+
+Until configured, the Agents tab says so honestly and approvals simply wait
+in the queue without notifying your phone.
 
 Push is payload-less (the service worker shows a generic notification), so no
 message content transits push services.

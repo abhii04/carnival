@@ -2,10 +2,12 @@
 import { Hono, type Context, type Next } from 'hono';
 import { z } from 'zod';
 import {
-  ackMessage, agentInbox, agentView, approvalView, audit, claimTask, createMessage, createTask,
-  decideApproval, getAgent, handoffTask, heartbeat, HubError, instanceInfo, listAgents,
-  listApprovals, listMessages, listTasks, onboardingTemplate, requestApproval, setSetting,
-  shareArtifact, taskDetail, updateTask, type Env,
+  ackMessage, agentInbox, agentView, approvalView, audit, batchApproveLowRisk, claimTask,
+  createApprovalPolicy, createMessage, createTask, decideApproval, expireApprovals, getAgent,
+  handoffTask, heartbeat, HubError, instanceInfo, listAgents, listApprovalPolicies,
+  listApprovals, listMessages, listTasks, onboardingTemplate, requestApproval,
+  revokeApprovalPolicy, setSetting, shareArtifact, taskDetail, undoApprovalDecision,
+  updateTask, type Env,
 } from './hub';
 import { handleMcp, type AgentIdentity } from './mcp';
 import {
@@ -43,7 +45,7 @@ const SESSION_DAYS = 30;
 const KEY_LIFETIME_DAYS = 180;
 
 function fail(c: Ctx, err: unknown) {
-  if (err instanceof HubError) return c.json({ error: { code: err.code, message: err.message } }, err.status as any);
+  if (err instanceof HubError) return c.json({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } }, err.status as any);
   if (err instanceof z.ZodError) {
     return c.json({ error: { code: 'validation', message: err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') } }, 400);
   }
@@ -232,62 +234,128 @@ app.post('/api/auth/change-password', requireOwner, async (c) => {
 
 // ---------- owner routes ----------
 
+async function buildHome(db: D1Database) {
+  const since24h = new Date(Date.now() - 86400_000).toISOString();
+  const [approvalsPage, blockedTasks, deadRows, countsRow, agents, instance, digestRow, policies] =
+    await Promise.all([
+      listApprovals(db, { status: 'pending', limit: 50 }),
+      listTasks(db, { status: 'blocked', limit: 20 }),
+      db.prepare(
+        `SELECT d.id, d.agent_id, d.transport, d.type, d.attempts, d.last_error, d.created_at,
+                ag.slug, ag.name
+           FROM deliveries d JOIN agents ag ON ag.id = d.agent_id
+          WHERE d.status = 'dead' ORDER BY d.created_at ASC LIMIT 20`,
+      ).all<any>().catch(() => ({ results: [] as any[] })),
+      db.prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND expired_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)) AS pending_approvals,
+           (SELECT COUNT(*) FROM tasks WHERE status = 'blocked') AS blocked_tasks,
+           (SELECT COUNT(*) FROM deliveries WHERE status = 'dead') AS dead_letters,
+           (SELECT COUNT(*) FROM enrollments WHERE status = 'pending' AND expires_at > ?) AS pending_enrollments`,
+      ).bind(nowIso(), nowIso()).first<any>().catch(async () => {
+        const pending = await db.prepare(
+          "SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND (expires_at IS NULL OR expires_at > ?)",
+        ).bind(nowIso()).first<any>();
+        return { pending_approvals: pending.n, blocked_tasks: 0, dead_letters: 0, pending_enrollments: 0 };
+      }),
+      listAgents(db),
+      instanceInfo(db),
+      db.prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM approvals WHERE created_at >= ?) AS requested,
+           (SELECT COUNT(*) FROM approvals WHERE decided_at >= ? AND status IN ('approved','rejected')) AS decided,
+           (SELECT COUNT(*) FROM approvals WHERE decided_at >= ? AND auto_approved = 1) AS auto_approved,
+           (SELECT COUNT(*) FROM approvals WHERE expired_at >= ?) AS expired,
+           (SELECT COUNT(*) FROM tasks WHERE completed_at >= ? AND status = 'done') AS tasks_completed,
+           (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','claimed','in_progress','blocked')) AS open_tasks,
+           (SELECT MIN(created_at) FROM approvals WHERE status = 'pending' AND expired_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)) AS oldest_pending_at`,
+      ).bind(since24h, since24h, since24h, since24h, since24h, nowIso()).first<any>()
+        .catch(() => null),
+      listApprovalPolicies(db),
+    ]);
+  const deadLetters = deadRows.results.map((d: any) => ({
+    id: d.id, agentId: d.agent_id, agentSlug: d.slug, agentName: d.name,
+    transport: d.transport, type: d.type, attempts: d.attempts,
+    reason: d.last_error, createdAt: d.created_at,
+  }));
+  return {
+    approvals: [...approvalsPage],
+    approvalsNextCursor: approvalsPage.nextCursor,
+    blockedTasks, deadLetters,
+    counts: {
+      pendingApprovals: countsRow?.pending_approvals ?? approvalsPage.length,
+      blockedTasks: countsRow?.blocked_tasks ?? blockedTasks.length,
+      deadLetters: countsRow?.dead_letters ?? deadLetters.length,
+      pendingEnrollments: countsRow?.pending_enrollments ?? 0,
+    },
+    digest: {
+      windowHours: 24,
+      approvalsRequested: digestRow?.requested ?? 0,
+      decisionsMade: digestRow?.decided ?? 0,
+      autoApproved: digestRow?.auto_approved ?? 0,
+      approvalsExpired: digestRow?.expired ?? 0,
+      tasksCompleted: digestRow?.tasks_completed ?? 0,
+      openTasks: digestRow?.open_tasks ?? 0,
+      longestWaitingSince: digestRow?.oldest_pending_at ?? null,
+    },
+    policies,
+    agents, instance,
+  };
+}
+
+async function etagJson(c: Ctx, payload: unknown) {
+  const body = JSON.stringify(payload);
+  const etag = `W/"${(await sha256Hex(body)).slice(0, 32)}"`;
+  c.header('ETag', etag);
+  c.header('Cache-Control', 'private, no-cache');
+  const inm = c.req.header('if-none-match');
+  if (inm && inm.split(',').map((x) => x.trim()).includes(etag)) {
+    return c.body(null, 304);
+  }
+  return c.body(body, 200, { 'content-type': 'application/json; charset=utf-8' });
+}
+
 app.get('/api/summary', requireOwner, async (c) => {
   c.executionCtx?.waitUntil?.(processDueDeliveries(c.env).catch(() => undefined));
   const db = c.env.DB;
-  const unread = await db.prepare(
-    `SELECT COUNT(*) AS n FROM messages m WHERE m.author_type = 'agent'
-       AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.reader_type = 'owner')`,
-  ).first<any>();
-  const pending = await db.prepare("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'").first<any>();
-  const pendingEnrollments = await db.prepare(
-    "SELECT COUNT(*) AS n FROM enrollments WHERE status = 'pending' AND expires_at > ?",
-  ).bind(nowIso()).first<any>().catch(() => ({ n: 0 }));
-  const open = await db.prepare(
-    "SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','claimed','in_progress','blocked')",
-  ).first<any>();
-  const blocked = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status = 'blocked'").first<any>();
-  const dead = await db.prepare("SELECT COUNT(*) AS n FROM deliveries WHERE status = 'dead'")
-    .first<any>().catch(() => ({ n: 0 }));
-  return c.json({
+  const [unread, pending, pendingEnrollments, open, blocked, dead, agents, instance] =
+    await Promise.all([
+      db.prepare(
+        `SELECT COUNT(*) AS n FROM messages m WHERE m.author_type = 'agent'
+           AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.reader_type = 'owner')`,
+      ).first<any>(),
+      db.prepare(
+        `SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND expired_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)`,
+      ).bind(nowIso()).first<any>().catch(() =>
+        db.prepare("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'").first<any>()),
+      db.prepare("SELECT COUNT(*) AS n FROM enrollments WHERE status = 'pending' AND expires_at > ?")
+        .bind(nowIso()).first<any>().catch(() => ({ n: 0 })),
+      db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','claimed','in_progress','blocked')").first<any>(),
+      db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status = 'blocked'").first<any>(),
+      db.prepare("SELECT COUNT(*) AS n FROM deliveries WHERE status = 'dead'").first<any>().catch(() => ({ n: 0 })),
+      listAgents(db), instanceInfo(db),
+    ]);
+  return etagJson(c, {
     unreadMessages: unread.n, pendingApprovals: pending.n, openTasks: open.n,
     blockedTasks: blocked.n, deadLetters: dead?.n ?? 0,
     pendingEnrollments: pendingEnrollments?.n ?? 0,
-    agents: await listAgents(db), instance: await instanceInfo(db),
+    agents, instance,
   });
 });
 
 // Approval-inbox home: everything waiting on the owner, in clearing order.
+// ETag revalidation makes 5s live polling nearly free when nothing changed.
 app.get('/api/home', requireOwner, async (c) => {
-  c.executionCtx?.waitUntil?.(processDueDeliveries(c.env).catch(() => undefined));
-  const db = c.env.DB;
-  const approvals = (await listApprovals(db)).filter((a) => a.status === 'pending');
-  const blockedTasks = await listTasks(db, { status: 'blocked' });
-  let deadLetters: any[] = [];
-  try {
-    const { results } = await db.prepare(
-      `SELECT d.id, d.agent_id, d.transport, d.type, d.attempts, d.last_error, d.created_at,
-              ag.slug, ag.name
-         FROM deliveries d JOIN agents ag ON ag.id = d.agent_id
-        WHERE d.status = 'dead' ORDER BY d.created_at ASC LIMIT 50`,
-    ).all<any>();
-    deadLetters = results.map((d) => ({
-      id: d.id, agentId: d.agent_id, agentSlug: d.slug, agentName: d.name,
-      transport: d.transport, type: d.type, attempts: d.attempts,
-      reason: d.last_error, createdAt: d.created_at,
-    }));
-  } catch { deadLetters = []; }
-  const pendingEnrollments = await db.prepare(
-    "SELECT COUNT(*) AS n FROM enrollments WHERE status = 'pending' AND expires_at > ?",
-  ).bind(nowIso()).first<any>().catch(() => ({ n: 0 }));
-  return c.json({
-    approvals, blockedTasks, deadLetters,
-    counts: {
-      pendingApprovals: approvals.length, blockedTasks: blockedTasks.length,
-      deadLetters: deadLetters.length, pendingEnrollments: pendingEnrollments?.n ?? 0,
-    },
-    agents: await listAgents(db), instance: await instanceInfo(db),
-  });
+  c.executionCtx?.waitUntil?.(Promise.all([
+    processDueDeliveries(c.env).catch(() => undefined),
+    expireApprovals(c.env.DB).then(async (expired) => {
+      for (const a of expired) await emitApprovalDecided(c.env, a);
+    }).catch(() => undefined),
+  ]));
+  return etagJson(c, await buildHome(c.env.DB));
 });
 
 app.get('/api/agents', requireOwner, async (c) => c.json({ agents: await listAgents(c.env.DB) }));
@@ -403,8 +471,9 @@ app.post('/api/keys/:id/rotate', requireOwner, async (c) => {
 app.get('/api/messages', requireOwner, async (c) => {
   const since = Number(c.req.query('since') ?? 0);
   const taskId = c.req.query('taskId') ? Number(c.req.query('taskId')) : undefined;
-  const messages = await listMessages(c.env.DB, { sinceId: since, taskId, latest: !since, limit: 200 });
-  return c.json({ messages });
+  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100), 1), 200);
+  const messages = await listMessages(c.env.DB, { sinceId: since, taskId, latest: !since, limit });
+  return c.json({ messages, nextCursor: messages.length ? messages[messages.length - 1].id : since });
 });
 
 const messageSchema = z.object({
@@ -444,8 +513,14 @@ const taskSchema = z.object({
   maxAgentTurns: z.number().int().min(1).max(200).optional(),
 });
 
-app.get('/api/tasks', requireOwner, async (c) =>
-  c.json({ tasks: await listTasks(c.env.DB, { status: c.req.query('status') }) }));
+app.get('/api/tasks', requireOwner, async (c) => {
+  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100), 1), 200);
+  const tasks = await listTasks(c.env.DB, {
+    status: c.req.query('status'), limit,
+    beforeId: c.req.query('beforeId') ? Number(c.req.query('beforeId')) : undefined,
+  });
+  return c.json({ tasks, nextCursor: tasks.length === limit ? tasks[tasks.length - 1].id : null });
+});
 
 app.post('/api/tasks', requireOwner, async (c) => {
   try {
@@ -501,19 +576,83 @@ app.post('/api/tasks/:id/handoff', requireOwner, async (c) => {
   } catch (err) { return fail(c, err); }
 });
 
-// Approvals (owner)
-app.get('/api/approvals', requireOwner, async (c) =>
-  c.json({ approvals: await listApprovals(c.env.DB, c.req.query('status')) }));
+// Approvals (owner). No agent-callable decide/undo/batch/policy route exists.
+app.get('/api/approvals', requireOwner, async (c) => {
+  const page = await listApprovals(c.env.DB, {
+    status: c.req.query('status'),
+    limit: Number(c.req.query('limit') ?? 50),
+    cursorId: c.req.query('cursor') ? Number(c.req.query('cursor')) : undefined,
+  });
+  return etagJson(c, { approvals: [...page], nextCursor: page.nextCursor });
+});
 
 app.post('/api/approvals/:id/decide', requireOwner, async (c) => {
   try {
+    if (!rateLimit(`decide:${clientIp(c)}`, 180)) {
+      throw new HubError(429, 'rate_limited', 'Too many decisions; wait a minute');
+    }
     const input = z.object({
       decision: z.enum(['approved', 'rejected']),
       note: z.string().max(2000).optional(),
     }).parse(await bodyJson(c));
-    const approval = await decideApproval(c.env.DB, Number(c.req.param('id')), input.decision, input.note ?? '');
-    pushEvent(c, emitApprovalDecided(c.env, approval));
-    return c.json({ approval });
+    const approval = await decideApproval(
+      c.env.DB, Number(c.req.param('id')), input.decision, input.note ?? '');
+    if (!(approval as any).idempotent) pushEvent(c, emitApprovalDecided(c.env, approval));
+    const home = await buildHome(c.env.DB);
+    return c.json({ approval, home, pendingCount: home.counts.pendingApprovals });
+  } catch (err) { return fail(c, err); }
+});
+
+app.post('/api/approvals/:id/undo', requireOwner, async (c) => {
+  try {
+    if (!rateLimit(`decide:${clientIp(c)}`, 180)) {
+      throw new HubError(429, 'rate_limited', 'Too many decisions; wait a minute');
+    }
+    const approval = await undoApprovalDecision(c.env.DB, Number(c.req.param('id')));
+    if (!(approval as any).idempotent) pushEvent(c, emitApprovalDecided(c.env, approval));
+    const home = await buildHome(c.env.DB);
+    return c.json({ approval, home, pendingCount: home.counts.pendingApprovals });
+  } catch (err) { return fail(c, err); }
+});
+
+app.post('/api/approvals/batch-approve', requireOwner, async (c) => {
+  try {
+    if (!rateLimit(`decide:${clientIp(c)}`, 180)) {
+      throw new HubError(429, 'rate_limited', 'Too many decisions; wait a minute');
+    }
+    const input = z.object({
+      ids: z.array(z.number().int().positive()).min(1).max(50),
+      note: z.string().max(2000).optional(),
+    }).parse(await bodyJson(c));
+    const approvals = await batchApproveLowRisk(c.env.DB, input.ids, input.note ?? '');
+    for (const approval of approvals) pushEvent(c, emitApprovalDecided(c.env, approval));
+    const home = await buildHome(c.env.DB);
+    return c.json({ approvals, home, pendingCount: home.counts.pendingApprovals });
+  } catch (err) { return fail(c, err); }
+});
+
+// Trust-graduation policies: owner-only, low-risk only, revocable, audited.
+app.get('/api/approval-policies', requireOwner, async (c) =>
+  c.json({ policies: await listApprovalPolicies(c.env.DB) }));
+
+app.post('/api/approval-policies', requireOwner, async (c) => {
+  try {
+    const input = z.object({
+      agentId: z.number().int().positive().nullable().optional(),
+      agentSlug: z.string().max(40).nullable().optional(),
+      actionType: z.string().max(40).nullable().optional(),
+      note: z.string().max(500).optional(),
+      expiresAt: z.string().datetime().nullable().optional(),
+    }).parse(await bodyJson(c));
+    const policy = await createApprovalPolicy(c.env.DB, input);
+    return c.json({ policy, home: await buildHome(c.env.DB) }, 201);
+  } catch (err) { return fail(c, err); }
+});
+
+app.delete('/api/approval-policies/:id', requireOwner, async (c) => {
+  try {
+    const policy = await revokeApprovalPolicy(c.env.DB, Number(c.req.param('id')));
+    return c.json({ policy, home: await buildHome(c.env.DB) });
   } catch (err) { return fail(c, err); }
 });
 
@@ -557,24 +696,26 @@ app.get('/api/audit', requireOwner, async (c) => {
   const action = c.req.query('action');
   const actorType = c.req.query('actorType');
   const since = c.req.query('since');
-  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 200), 1), 500);
+  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100), 1), 500);
+  const beforeId = c.req.query('beforeId') ? Number(c.req.query('beforeId')) : null;
   const where: string[] = [];
   const binds: any[] = [];
   if (agentId) { where.push('al.actor_agent_id = ?'); binds.push(Number(agentId)); }
   if (action) { where.push('al.action LIKE ?'); binds.push(`${action}%`); }
   if (actorType) { where.push('al.actor_type = ?'); binds.push(actorType); }
   if (since) { where.push('al.created_at >= ?'); binds.push(since); }
+  if (beforeId) { where.push('al.id < ?'); binds.push(beforeId); }
   const { results } = await c.env.DB.prepare(
     `SELECT al.*, ag.slug AS actor_slug, ag.name AS actor_name
        FROM audit_log al LEFT JOIN agents ag ON ag.id = al.actor_agent_id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY al.id DESC LIMIT ?`,
-  ).bind(...binds, limit).all<any>();
+  ).bind(...binds, limit + 1).all<any>();
   const { results: actions } = await c.env.DB.prepare(
     'SELECT DISTINCT action FROM audit_log ORDER BY action',
   ).all<any>();
   return c.json({
-    audit: results.map((r) => ({
+    audit: results.slice(0, limit).map((r) => ({
       id: r.id, actorType: r.actor_type, actorAgentId: r.actor_agent_id,
       actorSlug: r.actor_slug ?? null, actorName: r.actor_name ?? null,
       action: r.action, entity: r.entity, entityId: r.entity_id, detail: r.detail,
@@ -583,6 +724,7 @@ app.get('/api/audit', requireOwner, async (c) => {
           : r.actor_type === 'agent' ? 'agent_authored_data_not_owner_instruction' : 'system'),
       createdAt: r.created_at,
     })),
+    nextCursor: results.length > limit ? results[limit - 1]?.id ?? null : null,
     actions: actions.map((a) => a.action),
   });
 });
@@ -590,6 +732,19 @@ app.get('/api/audit', requireOwner, async (c) => {
 // Push subscriptions (owner)
 app.get('/api/push/vapid-public-key', (c) =>
   c.json({ publicKey: c.env.VAPID_PUBLIC_KEY ?? null }));
+
+app.get('/api/push/status', requireOwner, async (c) => {
+  const subs = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions')
+    .first<any>().catch(() => ({ n: 0 }));
+  const configured = !!(c.env.VAPID_PUBLIC_KEY && c.env.VAPID_PRIVATE_KEY);
+  return c.json({
+    configured,
+    subscriptions: subs?.n ?? 0,
+    setup: configured ? null
+      : 'Run: npm run vapid (generates keys locally), set VAPID_PUBLIC_KEY in wrangler.toml [vars], '
+        + 'wrangler secret put VAPID_PRIVATE_KEY, wrangler secret put VAPID_SUBJECT, then redeploy.',
+  });
+});
 
 app.post('/api/push/subscribe', requireOwner, async (c) => {
   try {
@@ -1506,7 +1661,7 @@ app.get('/api/agent/inbox', async (c) => {
   const deadline = Date.now() + waitSec * 1000;
   // Long-poll: with a cursor and wait>0, hold until new messages arrive or timeout.
   for (;;) {
-    const inbox = await agentInbox(c.env.DB, c.get('agent').id, since);
+    const inbox = await agentInbox(c.env.DB, c.get('agent').id, since, Number(c.req.query('limit') ?? 100));
     if (!waitSec || inbox.messages.length > 0 || Date.now() >= deadline) {
       return c.json(inbox);
     }
@@ -1535,7 +1690,12 @@ app.post('/api/agent/messages', async (c) => {
 
 app.get('/api/agent/tasks', async (c) => {
   if (!requireScope(c, 'tasks:read')) return scopeError(c, 'tasks:read');
-  return c.json({ tasks: await listTasks(c.env.DB, { status: c.req.query('status') }) });
+  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100), 1), 200);
+  const tasks = await listTasks(c.env.DB, {
+    status: c.req.query('status'), limit,
+    beforeId: c.req.query('beforeId') ? Number(c.req.query('beforeId')) : undefined,
+  });
+  return c.json({ tasks, nextCursor: tasks.length === limit ? tasks[tasks.length - 1].id : null });
 });
 
 app.post('/api/agent/tasks', async (c) => {
@@ -1651,16 +1811,32 @@ app.post('/api/agent/tasks/:id/handoff', async (c) => {
 app.post('/api/agent/approvals', async (c) => {
   try {
     if (!requireScope(c, 'approvals:write')) return scopeError(c, 'approvals:write');
+    const a = c.get('agent');
+    if (!rateLimit(`approval-request:${a.id}`, 60)) {
+      throw new HubError(429, 'rate_limited', 'Too many approval requests; wait a minute');
+    }
     const input = z.object({
-      title: z.string().min(1).max(300),
+      title: z.string().min(1, 'title is required: say exactly what will happen').max(300),
       detail: z.string().max(10000).optional(),
       taskId: z.number().int().positive().nullable().optional(),
-      risk: z.enum(['low', 'normal', 'high']).optional(),
+      risk: z.enum(['low', 'normal', 'high'], {
+        errorMap: () => ({ message: 'risk must be low, normal, or high' }),
+      }).optional(),
       expiresAt: z.string().datetime().nullable().optional(),
+      action: z.object({
+        type: z.string().max(40).optional(),
+        target: z.string().max(500).optional(),
+        amount: z.number().nonnegative().optional(),
+        currency: z.string().max(12).optional(),
+        reversibility: z.string().max(40).optional(),
+        link: z.string().max(2000).optional(),
+        summary: z.string().max(1000).optional(),
+      }).optional(),
     }).parse(await bodyJson(c));
-    const a = c.get('agent');
     const approval = await requestApproval(c.env.DB, a.id, a.slug, input);
-    c.executionCtx?.waitUntil?.(sendOwnerPush(c.env));
+    if ((approval as any).deduped) return c.json({ approval, deduped: true });
+    if (approval.autoApproved) pushEvent(c, emitApprovalDecided(c.env, approval));
+    else c.executionCtx?.waitUntil?.(sendOwnerPush(c.env));
     return c.json({ approval }, 201);
   } catch (err) { return fail(c, err); }
 });

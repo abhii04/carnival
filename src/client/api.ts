@@ -43,21 +43,40 @@ export interface Task {
   creator: { type: string; agentId?: number }; provenance: string;
   parentTaskId: number | null; contextPack: any;
 }
+export interface ApprovalAction {
+  type?: string; target?: string; amount?: number; currency?: string;
+  reversibility?: string; link?: string; summary?: string;
+}
 export interface Approval {
   id: number; taskId: number | null; requestedBySlug: string | null;
   requestedByName?: string | null; title: string;
-  detail: string; risk?: string; expiresAt?: string | null;
+  detail: string; risk?: string; expiresAt?: string | null; expiredAt?: string | null;
+  action?: ApprovalAction;
   status: string; ownerNote: string; createdAt: string; decidedAt: string | null;
+  autoApproved?: boolean; policyId?: number | null; undoUntil?: string | null;
+  deduped?: boolean; idempotent?: boolean;
   provenance?: string;
+}
+export interface ApprovalPolicy {
+  id: number; agentId: number | null; agentSlug: string | null; agentName: string | null;
+  actionType: string | null; maxRisk: string; enabled: boolean; note: string;
+  createdAt: string; expiresAt: string | null; revokedAt: string | null;
+}
+export interface Digest {
+  windowHours: number; approvalsRequested: number; decisionsMade: number;
+  autoApproved: number; approvalsExpired: number; tasksCompleted: number;
+  openTasks: number; longestWaitingSince: string | null;
 }
 export interface DeadLetter {
   id: string; agentId: number; agentSlug: string; agentName: string;
   transport: string; type: string; attempts: number; reason: string; createdAt: string;
 }
 export interface HomeData {
-  approvals: Approval[]; blockedTasks: Task[]; deadLetters: DeadLetter[];
+  approvals: Approval[]; approvalsNextCursor?: number | null;
+  blockedTasks: Task[]; deadLetters: DeadLetter[];
   counts: { pendingApprovals: number; blockedTasks: number; deadLetters: number; pendingEnrollments: number };
-  agents: Agent[]; instance: InstanceInfo;
+  digest?: Digest; policies?: ApprovalPolicy[];
+  agents: Agent[]; instance: InstanceInfo; generatedAt?: string;
 }
 export interface AuditEntry {
   id: number; actorType: string; actorAgentId: number | null;
@@ -83,7 +102,9 @@ export interface Enrollment {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code = '', public details?: any) {
+    super(message);
+  }
 }
 
 export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -99,7 +120,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     throw new ApiError(0, 'Network unavailable');
   }
   const data: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data?.error?.message ?? `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, data?.error?.message ?? `Request failed (${res.status})`, data?.error?.code ?? '', data?.error?.details);
   return data as T;
 }
 
@@ -120,4 +141,40 @@ export function enqueue(path: string, body: unknown, label: string): QueuedWrite
   }];
   saveQueue(queue);
   return queue;
+}
+
+
+// ---- ETag revalidation for live polling (304 = nothing changed) ----
+const etags = new Map<string, string>();
+export async function apiEtag<T>(path: string): Promise<T | null> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      headers: {
+        'content-type': 'application/json', 'x-requested-with': 'agent-hub',
+        ...(etags.get(path) ? { 'if-none-match': etags.get(path)! } : {}),
+      },
+      credentials: 'same-origin',
+    });
+  } catch { throw new ApiError(0, 'Network unavailable'); }
+  if (res.status === 304) return null;
+  const etag = res.headers.get('etag');
+  if (etag) etags.set(path, etag);
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, data?.error?.message ?? `Request failed (${res.status})`, data?.error?.code ?? '');
+  return data as T;
+}
+
+// ---- Cached home for instant perceived load (stale-while-revalidate) ----
+const HOME_CACHE_KEY = 'carnival-home-cache-v1';
+export function loadHomeCache(): { home: HomeData; summary: Summary; savedAt: number } | null {
+  try {
+    const raw = localStorage.getItem(HOME_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+export function saveHomeCache(home: HomeData, summary: Summary) {
+  try {
+    localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ home, summary, savedAt: Date.now() }));
+  } catch { /* cache is best-effort */ }
 }
