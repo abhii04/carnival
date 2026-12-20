@@ -1,0 +1,30 @@
+# Carnival. The Worker/database names below are legacy technical identifiers:
+# renaming them would change the URL and break connected agents, so existing
+# deployments keep them. New instances may use "carnival" for both.
+name = "agent-hub"
+main = "src/server/index.ts"
+compatibility_date = "2024-12-01"
+
+# The built PWA (npm run build -> dist/) is served by the same Worker as the API.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+# Worker runs first so it can set correct MIME/cache headers on assets
+# (uploaded assets can lose content types; see src/server/assets.ts).
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-hub"
+# Replace after: npx wrangler d1 create carnival (new instances)
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[vars]
+ENVIRONMENT = "production"
+# Optional Web Push (see README): set VAPID_PUBLIC_KEY here and
+# VAPID_PRIVATE_KEY / VAPID_SUBJECT as secrets via `wrangler secret put`.
+
+# Push-delivery retries: process due deliveries every minute.
+[triggers]
+crons = ["* * * * *"]

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Carnival">
+  <rect width="512" height="512" rx="112" fill="#171221"/>
+  <!-- flag -->
+  <rect x="250" y="52" width="12" height="86" rx="6" fill="#ffd166"/>
+  <path d="M262 56 L340 82 L262 110 Z" fill="#ff5a5f"/>
+  <!-- tent roof: alternating stripes clipped to the tent silhouette -->
+  <clipPath id="tent">
+    <path d="M256 118 L452 408 Q456 424 440 424 L72 424 Q56 424 60 408 Z"/>
+  </clipPath>
+  <g clip-path="url(#tent)">
+    <rect x="40" y="100" width="432" height="340" fill="#fff3e0"/>
+    <path d="M256 100 L196 440 L132 440 Z" fill="#ff5a5f"/>
+    <path d="M256 100 L316 440 L380 440 Z" fill="#ff5a5f"/>
+    <path d="M256 100 L256 440 L196 440 Z" fill="#ff8a5c"/>
+    <path d="M256 100 L316 440 L256 440 Z" fill="#ff8a5c"/>
+  </g>
+  <!-- scalloped valance -->
+  <path d="M84 392 q24 26 48 0 q24 26 48 0 q24 26 48 0 q24 26 48 0 q24 26 48 0 q24 26 48 0 q24 26 48 0" fill="none" stroke="#171221" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+  <!-- entrance -->
+  <path d="M256 268 L322 424 L190 424 Z" fill="#171221"/>
+  <path d="M256 268 L322 424 L256 424 Z" fill="#241a38"/>
+  <!-- ground line -->
+  <rect x="96" y="440" width="320" height="14" rx="7" fill="#2ec4b6"/>
+  <!-- string lights -->
+  <circle cx="256" cy="176" r="13" fill="#ffd166"/>
+</svg>
