@@ -662,7 +662,7 @@ const artifactSchema = z.object({
   // "note" is an alias for "text" (normalised in shareArtifact); the error
   // names the allowed kinds so agents can self-correct.
   kind: z.enum(['text', 'markdown', 'link', 'note'], {
-    errorMap: () => ({ message: 'kind must be one of: text, markdown, link ("note" is accepted as an alias for "text")' }),
+    error: 'kind must be one of: text, markdown, link ("note" is accepted as an alias for "text")',
   }),
   content: z.string().max(100000).optional(),
   body: z.string().max(100000).optional(), // alias for content
@@ -1820,7 +1820,7 @@ app.post('/api/agent/approvals', async (c) => {
       detail: z.string().max(10000).optional(),
       taskId: z.number().int().positive().nullable().optional(),
       risk: z.enum(['low', 'normal', 'high'], {
-        errorMap: () => ({ message: 'risk must be low, normal, or high' }),
+        error: 'risk must be low, normal, or high',
       }).optional(),
       expiresAt: z.string().datetime().nullable().optional(),
       action: z.object({
