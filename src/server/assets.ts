@@ -82,6 +82,32 @@ export async function serveAsset(
         + "frame-ancestors 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:*");
     }
   }
+  // Link-preview crawlers need absolute og:/twitter: image URLs; a
+  // root-relative path silently yields a preview with no image. The
+  // origin is only known per-request (every self-hosted instance has
+  // its own), so rewrite the shell's preview tags here rather than
+  // hardcoding one instance's domain into the repo.
+  if (upstream.ok && assetContentType(pathname).startsWith('text/html')) {
+    const { origin } = new URL(request.url);
+    let html = await upstream.text();
+    html = html.replaceAll(
+      'content="/icons/icon-512.png"',
+      `content="${origin}/icons/icon-512.png"`,
+    );
+    if (!html.includes('property="og:url"')) {
+      html = html.replace(
+        '</head>',
+        `    <meta property="og:url" content="${origin}/" />\n  </head>`,
+      );
+    }
+    headers.delete('content-length');
+    headers.delete('etag');
+    return new Response(html, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers,
+    });
+  }
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,

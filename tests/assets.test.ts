@@ -38,6 +38,25 @@ describe('asset MIME types (blank-screen regression)', () => {
     expect(assetCacheControl('/assets/index-abc.js')).toContain('immutable');
   });
 
+  it('makes link-preview image URLs absolute for the serving origin', async () => {
+    const shell = '<html><head>'
+      + '<meta property="og:image" content="/icons/icon-512.png" />'
+      + '<meta name="twitter:image" content="/icons/icon-512.png" />'
+      + '</head><body></body></html>';
+    const assets = {
+      fetch: async () => new Response(shell, {
+        headers: { 'content-type': 'text/html', 'content-length': String(shell.length) },
+      }),
+    };
+    const res = await serveAsset(assets, new Request('https://hub.example.test/'));
+    const html = await res.text();
+    expect(html).toContain('property="og:image" content="https://hub.example.test/icons/icon-512.png"');
+    expect(html).toContain('name="twitter:image" content="https://hub.example.test/icons/icon-512.png"');
+    expect(html).toContain('property="og:url" content="https://hub.example.test/"');
+    expect(html).not.toContain('content="/icons/icon-512.png"');
+    expect(res.headers.get('content-length')).toBeNull();
+  });
+
   it('service worker cache is carnival-v4', () => {
     const sw = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
     expect(sw).toContain("const CACHE = 'carnival-v4'");
