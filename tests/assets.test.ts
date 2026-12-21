@@ -38,8 +38,8 @@ describe('asset MIME types (blank-screen regression)', () => {
     expect(assetCacheControl('/assets/index-abc.js')).toContain('immutable');
   });
 
-  it('service worker cache is carnival-v3', () => {
+  it('service worker cache is carnival-v4', () => {
     const sw = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-    expect(sw).toContain("const CACHE = 'carnival-v3'");
+    expect(sw).toContain("const CACHE = 'carnival-v4'");
   });
 });

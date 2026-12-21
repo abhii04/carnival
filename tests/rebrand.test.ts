@@ -20,6 +20,8 @@ describe('Carnival rebrand', () => {
     expect(index).toContain('apple-mobile-web-app-title" content="Carnival"');
     expect(index).toContain('/logo.svg');
     expect(read('public/logo.svg')).toContain('aria-label="Carnival"');
+    expect(read('public/logo.svg')).toContain('ferris wheel emoji');
+    expect(read('src/client/App.tsx')).toContain('🎡');
   });
 
   it('health, MCP and OAuth metadata report Carnival', async () => {

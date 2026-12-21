@@ -1050,7 +1050,7 @@ input[type=password],select{width:100%;box-sizing:border-box;padding:12px;border
 .scope{display:flex;gap:8px;align-items:center;margin:8px 0;color:#cdc4e6;font-size:14px}
 button{width:100%;padding:14px;border:0;border-radius:12px;background:#ff5a5f;color:#fff;font-size:16px;font-weight:600;margin-top:18px}
 button.deny{background:#28203f;color:#cdc4e6}.err{background:#3a1620;border:1px solid #7a2438;padding:12px;border-radius:10px;color:#ffb9c6}
-.host{word-break:break-all;color:#f4effc}.logo{display:block;width:72px;height:72px;border-radius:18px;margin:8px auto 14px}h1{text-align:center}</style></head><body><main>${inner}</main></body></html>`;
+.host{word-break:break-all;color:#f4effc}.logo{display:block;font-size:64px;line-height:1;text-align:center;margin:8px auto 14px}h1{text-align:center}</style></head><body><main>${inner}</main></body></html>`;
 }
 
 function authorizeHiddenFields(p: AuthorizeParams, csrf: string): string {
@@ -1073,7 +1073,7 @@ async function renderAuthorize(c: Ctx, client: any, p: AuthorizeParams, error = 
   const errHtml = error ? `<p class="err">${esc(error)}</p>` : '';
   if (!(authenticatedOverride ?? await ownerAuthenticated(c))) {
     return c.html(oauthPage('Sign in', `
-      <img class="logo" src="/logo.svg" alt=""><h1>Carnival</h1>
+      <div class="logo" aria-hidden="true">🎡</div><h1>Carnival</h1>
       <p><strong>${esc(clientLabel)}</strong> wants to connect to Carnival.
       Sign in with your owner password to continue. You will be sent back to
       <span class="host">${esc(redirectHost)}</span>.</p>${errHtml}
@@ -1092,7 +1092,7 @@ async function renderAuthorize(c: Ctx, client: any, p: AuthorizeParams, error = 
   const loopbackNote = isLoopbackHost(new URL(p.redirectUri).hostname)
     ? '<p class="err">This client redirects to a loopback address on your device. Only approve if you started this connection yourself.</p>' : '';
   return c.html(oauthPage('Approve connection', `
-    <img class="logo" src="/logo.svg" alt=""><h1>Approve connection</h1>
+    <div class="logo" aria-hidden="true">🎡</div><h1>Approve connection</h1>
     <p><strong>${esc(clientLabel)}</strong> wants to connect to your Carnival and act as the agent you choose.
     After approval you will be sent back to <span class="host">${esc(redirectHost)}</span>.</p>
     ${loopbackNote}${errHtml}

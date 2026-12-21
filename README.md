@@ -1,6 +1,4 @@
-# Carnival
-
-![Carnival logo](public/logo.svg)
+# 🎡 Carnival
 
 An open-source, mobile-first **approval inbox for your agents**. Muse, Claude
 Duet, Instinct — or any agent that speaks MCP or REST — do the work; Carnival is

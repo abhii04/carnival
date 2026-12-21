@@ -54,7 +54,7 @@ function Provenance({ value }: { value?: string }) {
 }
 
 function Logo({ size = 34 }: { size?: number }) {
-  return <img className="logo" src="/logo.svg" alt="" width={size} height={size} aria-hidden="true" />;
+  return <span className="logo" style={{ fontSize: size }} aria-hidden="true">🎡</span>;
 }
 
 export default function App() {

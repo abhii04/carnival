@@ -1,7 +1,7 @@
 /* Carnival service worker: app-shell cache + push notifications.
    API/MCP traffic is never cached. Owner writes made offline are queued by the
    page (localStorage) and synced on reconnect. */
-const CACHE = 'carnival-v3';
+const CACHE = 'carnival-v4';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/logo.svg'];
 
 self.addEventListener('install', (event) => {

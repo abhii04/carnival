@@ -1,4 +1,6 @@
-// Generate PWA PNG icons from the SVG logo sources.
+// Generate PWA PNG icons from the SVG logo sources. The logo is just the
+// ferris wheel emoji, embedded as a raster in the SVG so generation renders
+// identically on every machine (emoji artwork varies by platform as text).
 // Run automatically as part of `npm run build`, so a fresh clone/deploy
 // always has icons even though the PNGs are generated artifacts.
 import { mkdir } from 'node:fs/promises';

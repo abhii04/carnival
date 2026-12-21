@@ -86,7 +86,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--border-strong); 
 .topbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 650; font-size: 1.0625rem; letter-spacing: -.01em; }
 .brand-eyebrow { display: flex; align-items: center; gap: .45rem; margin-bottom: .3rem; }
-.logo { border-radius: 22%; flex: none; display: block; }
+.logo { flex: none; display: block; line-height: 1; }
 
 /* Bottom navigation */
 .bottom-nav {
