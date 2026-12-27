@@ -31,7 +31,7 @@
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.7.0",
     "sharp": "^0.35.6",
-    "typescript": "^5.9.3",
+    "typescript": "^7.1.2",
     "vite": "^6.4.6",
     "vitest": "^4.1.12",
     "wrangler": "^4.176.2"
